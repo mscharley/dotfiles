@@ -6,5 +6,10 @@
 	],
 	"nix": {
 		"enabled": true
+	},
+	"platformAutomerge": false,
+	"lockFileMaintenance": {
+		"automerge": true,
+		"schedule": ["on saturday"]
 	}
 }

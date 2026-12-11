@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  pull_request:
+    branches: ['main']
+  push:
+    branches: ['main']
+
+jobs:
+  flake-check:
+    runs-on: ubuntu-latest
+    env:
+      # barbar.nvim is unfree and the flake doesn't allow it itself (see README).
+      NIXPKGS_ALLOW_UNFREE: '1'
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      with:
+        install_options: --no-daemon
+    - name: Build checks (x86_64-linux)
+      run: nix flake check --impure --print-build-logs
+    - name: Evaluate all systems
+      # Eval-only: a Linux runner can't build the darwin outputs, but evaluating
+      # them catches options or packages that don't exist there.
+      run: nix flake check --impure --all-systems --no-build
