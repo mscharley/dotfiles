@@ -5,6 +5,8 @@
 #
 # What the sandbox sees:
 #   - the project directory (rw), plus the git common dir if the project is itself a worktree
+#   - folders listed in the project's .claude/settings{,.local}.json permissions.additionalDirectories (rw), but
+#     only those that resolve to somewhere under $CODE_HOME (default ~/Projects)
 #   - the nix closure of: claude, the /nix/store entries of PATH, any store paths referenced by passed-through
 #     environment variables, and a fixed baseline toolset
 #   - a separate home at $XDG_STATE_HOME/claude-rc/home, mounted at the real $HOME path, with only the real
@@ -162,6 +164,47 @@ git_common_dir="$(git -C "$project" rev-parse --path-format=absolute --git-commo
 if [[ -n $git_common_dir && $git_common_dir != "$project"/* ]]; then
 	args+=(--bind "$git_common_dir" "$git_common_dir")
 fi
+
+# Extra folders come from the project's own permissions.additionalDirectories. The project is writable from inside
+# the sandbox, so only folders that resolve (symlinks included) to somewhere strictly under $CODE_HOME (default
+# ~/Projects) are mounted.
+code_home=""
+code_root="${CODE_HOME:-$HOME/Projects}"
+if [[ -d $code_root ]]; then
+	code_home="$(realpath "$code_root")"
+fi
+
+mapfile -t extra_dirs < <(
+	for f in "$project/.claude/settings.json" "$project/.claude/settings.local.json"; do
+		[[ -f $f ]] && jq -r '.permissions.additionalDirectories[]? | strings' "$f" 2>/dev/null
+	done | sort -u
+)
+
+for dir in "${extra_dirs[@]}"; do
+	# shellcheck disable=SC2088 # matching a literal tilde, not expanding one
+	case "$dir" in
+	"~") dir="$HOME" ;;
+	"~/"*) dir="$HOME/${dir#"~/"}" ;;
+	/*) ;;
+	*) dir="$project/$dir" ;;
+	esac
+	resolved="$(realpath -e -- "$dir" 2>/dev/null || true)"
+	if [[ -z $code_home || -z $resolved || ! -d $resolved || $resolved != "$code_home"/* ]]; then
+		echo "claude-rc: not mounting additional directory $dir: it must be an existing folder under $code_root" >&2
+		continue
+	fi
+	args+=(--bind "$resolved" "$resolved")
+
+	dir_common="$(git -C "$resolved" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+	if [[ -n $dir_common && $dir_common != "$resolved"/* ]]; then
+		dir_common="$(realpath -e -- "$dir_common" 2>/dev/null || true)"
+		if [[ -n $dir_common && $dir_common == "$code_home"/* ]]; then
+			args+=(--bind "$dir_common" "$dir_common")
+		else
+			echo "claude-rc: not mounting git dir for $resolved: it is outside $code_root" >&2
+		fi
+	fi
+done
 
 for f in passwd group hosts resolv.conf nsswitch.conf localtime; do
 	if [[ -e /etc/$f ]]; then
