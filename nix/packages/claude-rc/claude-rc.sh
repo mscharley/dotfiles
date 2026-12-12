@@ -109,13 +109,16 @@ fi
 claude_json="$fake_home/.claude.json"
 [[ -s $claude_json ]] || echo '{}' >"$claude_json"
 # shellcheck disable=SC2016 # ${GITLAB_TOKEN} is expanded by claude, not the shell.
-jq --arg url "$GITLAB_API_URL" '
+jq --arg url "$GITLAB_API_URL" --arg profile "$GITLAB_PROFILE" '
 	.mcpServers = {
 		gitlab: {
 			type: "stdio",
 			command: "gitlab-mcp",
 			args: ["stdio"],
-			env: { GITLAB_API_URL: $url, GITLAB_TOKEN: "${GITLAB_TOKEN}" }
+			env: (
+				{ GITLAB_API_URL: $url, GITLAB_TOKEN: "${GITLAB_TOKEN}" }
+				+ (if $profile == "" then {} else { GITLAB_PROFILE: $profile } end)
+			)
 		}
 	}
 ' "$claude_json" >"$claude_json.tmp"

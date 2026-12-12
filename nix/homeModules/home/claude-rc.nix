@@ -34,6 +34,13 @@ in
       description = "GitLab instance pushed to over HTTPS and used by the sandboxed GitLab MCP server.";
     };
 
+    gitlab.profile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "full-access";
+      description = "`GITLAB_PROFILE` for the sandboxed GitLab MCP server. `null` uses gitlab-mcp's default.";
+    };
+
     extraPackages = lib.mkOption {
       type = lib.types.listOf lib.types.package;
       default = [ ];
@@ -55,6 +62,7 @@ in
         gitName = cfg.git.name;
         gitEmail = cfg.git.email;
         gitlabHost = cfg.gitlab.host;
+        gitlabProfile = cfg.gitlab.profile;
         inherit (cfg) extraPackages;
       })
     ];

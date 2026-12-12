@@ -23,6 +23,8 @@
   gitEmail ? "claude@localhost",
   # GitLab instance pushed to over HTTPS with the sandbox's group access token.
   gitlabHost ? "gitlab.com",
+  # gitlab-mcp tool profile (GITLAB_PROFILE) for the sandboxed MCP server; null uses gitlab-mcp's default.
+  gitlabProfile ? null,
   # Extra tools made available inside the sandbox, e.g. local MCP servers.
   extraPackages ? [ ],
 }:
@@ -95,6 +97,7 @@ writeShellApplication {
     SANDBOX_ENV=${coreutils}/bin/env
     GIT_EMAIL=${lib.escapeShellArg gitEmail}
     GITLAB_API_URL=${lib.escapeShellArg "https://${gitlabHost}"}
+    GITLAB_PROFILE=${lib.escapeShellArg (if gitlabProfile == null then "" else gitlabProfile)}
   ''
   + builtins.readFile ./claude-rc.sh;
 
