@@ -96,6 +96,7 @@ writeShellApplication {
     SANDBOX_SH=${bashInteractive}/bin/bash
     SANDBOX_ENV=${coreutils}/bin/env
     GIT_EMAIL=${lib.escapeShellArg gitEmail}
+    GITLAB_HOST=${lib.escapeShellArg gitlabHost}
     GITLAB_API_URL=${lib.escapeShellArg "https://${gitlabHost}"}
     GITLAB_PROFILE=${lib.escapeShellArg (if gitlabProfile == null then "" else gitlabProfile)}
   ''

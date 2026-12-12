@@ -100,7 +100,8 @@ fi
 
 token_file="$state/gitlab-token"
 if [[ -r $token_file ]]; then
-	args+=(--setenv GITLAB_TOKEN "$(<"$token_file")")
+	# glab only sends an env-var token to GITLAB_HOST or hosts in its (empty, here) config file.
+	args+=(--setenv GITLAB_TOKEN "$(<"$token_file")" --setenv GITLAB_HOST "$GITLAB_HOST")
 else
 	echo "claude-rc: $token_file not found; git push and the GitLab MCP will not authenticate" >&2
 fi
