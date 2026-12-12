@@ -9,5 +9,8 @@ inputs: final: _: {
         };
         modules = [ ../packages/neovim ];
       }).neovim;
+  }
+  // final.lib.optionalAttrs final.stdenv.hostPlatform.isLinux {
+    claude-rc = final.callPackage ../packages/claude-rc { };
   };
 }

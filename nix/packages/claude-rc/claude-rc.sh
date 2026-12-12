@@ -1,0 +1,206 @@
+
+# claude-rc: run `claude remote-control` inside a bubblewrap sandbox, then clean up its bridge worktrees.
+#
+# Run it from a project directory with the devshell already loaded (direnv). Nothing is re-evaluated here.
+#
+# What the sandbox sees:
+#   - the project directory (rw), plus the git common dir if the project is itself a worktree
+#   - the nix closure of: claude, the /nix/store entries of PATH, any store paths referenced by passed-through
+#     environment variables, and a fixed baseline toolset
+#   - a separate home at $XDG_STATE_HOME/claude-rc/home, mounted at the real $HOME path, with only the real
+#     ~/.claude/.credentials.json bound into it
+#   - a minimal /etc, /proc, /dev, a private /tmp and the network
+#
+# Environment passthrough: variables whose value references /nix/store (minus desktop/session noise), plus
+# terminal and locale variables. Devshell variables that don't reference the store are not passed through.
+#
+# Set CLAUDE_RC_SHELL=1 to run bash in the sandbox instead of claude; arguments go to bash (for debugging).
+
+die() {
+	echo "claude-rc: $*" >&2
+	exit 1
+}
+
+project="$PWD"
+state="${XDG_STATE_HOME:-$HOME/.local/state}/claude-rc"
+fake_home="$state/home"
+real_credentials="$HOME/.claude/.credentials.json"
+
+claude_bin="$(command -v claude || true)"
+[[ -n $claude_bin ]] || die "claude not found on PATH"
+claude="$(realpath "$claude_bin")"
+[[ $claude == /nix/store/* ]] || die "claude must come from the nix store, found $claude"
+[[ -f $real_credentials ]] || die "$real_credentials not found; log in with claude first"
+
+store_path_re='/nix/store/[a-z0-9]{32}-[^/:[:space:]"]+'
+
+# --- Environment passthrough and closure roots ---
+
+host_path="${PATH#"$WRAPPER_PATH":}"
+args=(--clearenv)
+roots=("$claude")
+
+while IFS= read -r -d '' entry; do
+	name="${entry%%=*}"
+	value="${entry#*=}"
+	case "$name" in
+	TERM | COLORTERM | LANG | LC_* | TZ | TZDIR)
+		args+=(--setenv "$name" "$value")
+		continue
+		;;
+	PATH | HOME | USER | SHELL | PWD | OLDPWD | _ | SHLVL | TMPDIR | \
+		SSL_CERT_FILE | NIX_SSL_CERT_FILE | GIT_* | DIRENV_* | XDG_* | DBUS_* | SSH_* | GIO_* | GTK_* | GDK_* | \
+		QT_* | NIXPKGS_QT* | KDE_* | KPACKAGE_* | XCURSOR_* | CUPS_* | DESKTOP_SESSION | DISPLAY | WAYLAND_* | CLAUDE_RC_* | CLAUDECODE | CLAUDE_CODE_* | ANTHROPIC_* | DISABLE_*)
+		continue
+		;;
+	esac
+	if [[ $value == */nix/store/* ]]; then
+		args+=(--setenv "$name" "$value")
+		while IFS= read -r p; do roots+=("$p"); done < <(grep -oE "$store_path_re" <<<"$value" || true)
+	fi
+done < <(env -0)
+
+sandbox_path="$(dirname "$claude")"
+IFS=: read -r -a path_entries <<<"$host_path"
+for entry in "${path_entries[@]}"; do
+	if [[ $entry == /nix/store/* ]]; then
+		sandbox_path+=":$entry"
+		while IFS= read -r p; do roots+=("$p"); done < <(grep -oE "$store_path_re" <<<"$entry" || true)
+	fi
+done
+sandbox_path+=":$BASELINE_PATH"
+
+existing_roots=()
+for p in "${roots[@]}"; do
+	[[ -e $p ]] && existing_roots+=("$p")
+done
+
+mapfile -t closure < <(
+	{
+		nix-store --query --requisites "${existing_roots[@]}"
+		cat "$BASELINE_CLOSURE"
+	} | sort -u
+)
+
+for p in "${closure[@]}"; do
+	args+=(--ro-bind "$p" "$p")
+done
+
+# --- Sandbox home ---
+
+mkdir -p "$fake_home/.claude" "$fake_home/.ssh"
+chmod 700 "$state" "$fake_home/.ssh"
+
+signing_key="$fake_home/.ssh/id_ed25519_signing"
+if [[ ! -f $signing_key ]]; then
+	ssh-keygen -q -t ed25519 -N '' -C "$GIT_EMAIL" -f "$signing_key"
+	echo "claude-rc: generated a commit signing key. Register it as a signing key for the bot account:" >&2
+	cat "$signing_key.pub" >&2
+fi
+
+token_file="$state/gitlab-token"
+if [[ -r $token_file ]]; then
+	args+=(--setenv GITLAB_TOKEN "$(<"$token_file")")
+else
+	echo "claude-rc: $token_file not found; git push and the GitLab MCP will not authenticate" >&2
+fi
+
+# Enforced on every launch so a session can't persistently re-enable synced services.
+claude_json="$fake_home/.claude.json"
+[[ -s $claude_json ]] || echo '{}' >"$claude_json"
+# shellcheck disable=SC2016 # ${GITLAB_TOKEN} is expanded by claude, not the shell.
+jq --arg url "$GITLAB_API_URL" '
+	.mcpServers = {
+		gitlab: {
+			type: "stdio",
+			command: "gitlab-mcp",
+			args: ["stdio"],
+			env: { GITLAB_API_URL: $url, GITLAB_TOKEN: "${GITLAB_TOKEN}" }
+		}
+	}
+' "$claude_json" >"$claude_json.tmp"
+mv "$claude_json.tmp" "$claude_json"
+
+settings_json="$fake_home/.claude/settings.json"
+[[ -s $settings_json ]] || echo '{}' >"$settings_json"
+jq '
+	del(.enabledPlugins, .extraKnownMarketplaces)
+	| .disableClaudeAiConnectors = true
+	| .syncClaudeAiSkills = false
+	| .syncClaudeAiPlugins = false
+' "$settings_json" >"$settings_json.tmp"
+mv "$settings_json.tmp" "$settings_json"
+
+[[ -e $fake_home/.claude/.credentials.json ]] || touch "$fake_home/.claude/.credentials.json"
+
+# --- Mounts ---
+
+args+=(
+	--unshare-all
+	--share-net
+	--die-with-parent
+	--proc /proc
+	--dev /dev
+	--tmpfs /tmp
+	--symlink "$SANDBOX_SH" /bin/sh
+	--symlink "$SANDBOX_ENV" /usr/bin/env
+	--bind "$fake_home" "$HOME"
+	--bind "$real_credentials" "$HOME/.claude/.credentials.json"
+	--bind "$project" "$project"
+)
+
+git_common_dir="$(git -C "$project" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+if [[ -n $git_common_dir && $git_common_dir != "$project"/* ]]; then
+	args+=(--bind "$git_common_dir" "$git_common_dir")
+fi
+
+for f in passwd group hosts resolv.conf nsswitch.conf localtime; do
+	if [[ -e /etc/$f ]]; then
+		args+=(--ro-bind "$(realpath "/etc/$f")" "/etc/$f")
+	fi
+done
+
+# TZ names are resolved against TZDIR, which may be a symlink outside the store (e.g. /etc/zoneinfo on NixOS).
+if [[ -n ${TZDIR:-} && -e $TZDIR ]]; then
+	args+=(--ro-bind "$(realpath "$TZDIR")" "$TZDIR")
+fi
+
+args+=(
+	--setenv HOME "$HOME"
+	--setenv USER "${USER:-$(id -un)}"
+	--setenv PATH "$sandbox_path"
+	--setenv SHELL "$SANDBOX_SH"
+	--setenv ENABLE_CLAUDEAI_MCP_SERVERS false
+	--setenv SSL_CERT_FILE "$SANDBOX_CACERT"
+	--setenv NIX_SSL_CERT_FILE "$SANDBOX_CACERT"
+	--setenv GIT_CONFIG_GLOBAL "$SANDBOX_GITCONFIG"
+	--setenv GIT_CONFIG_COUNT 1
+	--setenv GIT_CONFIG_KEY_0 user.signingKey
+	--setenv GIT_CONFIG_VALUE_0 "$HOME/.ssh/id_ed25519_signing"
+	--chdir "$project"
+)
+
+# --- Run ---
+
+# shellcheck disable=SC2329 # invoked via trap
+cleanup() {
+	shopt -s nullglob
+	local wt
+	for wt in "$project"/.claude/worktrees/bridge-*; do
+		git -C "$project" worktree remove "$wt" >/dev/null 2>&1 || true
+	done
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+if [[ -n ${CLAUDE_RC_SHELL:-} ]]; then
+	cmd=("$SANDBOX_SH" "$@")
+else
+	cmd=("$claude" remote-control --no-create-session-in-dir --spawn worktree "$@")
+fi
+
+# Arguments go through a file descriptor: closures can exceed ARG_MAX, and it keeps the token off the command line.
+rc=0
+bwrap --args 3 -- "${cmd[@]}" 3< <(printf '%s\0' "${args[@]}") || rc=$?
+exit "$rc"

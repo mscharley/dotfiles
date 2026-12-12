@@ -8,7 +8,6 @@ let
   functions = "${../../../configs}/xdg/config/fish%functions";
   standalone = [
     "changeset"
-    "claude-rc"
     "ecr-login"
     "fish_prompt"
     "reset"

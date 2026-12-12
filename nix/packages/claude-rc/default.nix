@@ -1,0 +1,105 @@
+{
+  lib,
+  writeShellApplication,
+  writeText,
+  closureInfo,
+  bashInteractive,
+  bubblewrap,
+  cacert,
+  coreutils,
+  diffutils,
+  findutils,
+  git,
+  gnugrep,
+  gnused,
+  jq,
+  nix,
+  openssh,
+  procps,
+  ripgrep,
+
+  # Identity used for commits made inside the sandbox.
+  gitName ? "Claude",
+  gitEmail ? "claude@localhost",
+  # GitLab instance pushed to over HTTPS with the sandbox's group access token.
+  gitlabHost ? "gitlab.com",
+  # Extra tools made available inside the sandbox, e.g. local MCP servers.
+  extraPackages ? [ ],
+}:
+let
+  # Always available inside the sandbox, in addition to whatever the devshell provides.
+  baseline = [
+    bashInteractive
+    coreutils
+    diffutils
+    findutils
+    git
+    gnugrep
+    gnused
+    openssh
+    procps
+    ripgrep
+  ]
+  ++ extraPackages;
+
+  # user.signingKey is set at runtime by the wrapper because it depends on $HOME.
+  gitconfig = writeText "claude-rc-gitconfig" ''
+    [user]
+      name = ${gitName}
+      email = ${gitEmail}
+    [gpg]
+      format = ssh
+    [commit]
+      gpgSign = true
+    [tag]
+      gpgSign = true
+    [init]
+      defaultBranch = main
+    [url "https://${gitlabHost}/"]
+      insteadOf = git@${gitlabHost}:
+      insteadOf = ssh://git@${gitlabHost}/
+    [credential "https://${gitlabHost}"]
+      helper = "!f() { test \"$1\" = get || exit 0; echo username=oauth2; echo \"password=$GITLAB_TOKEN\"; }; f"
+  '';
+
+  closure = closureInfo {
+    rootPaths = baseline ++ [
+      cacert
+      gitconfig
+    ];
+  };
+
+  runtimeInputs = [
+    bubblewrap
+    coreutils
+    git
+    gnugrep
+    jq
+    nix
+    openssh
+  ];
+in
+writeShellApplication {
+  name = "claude-rc";
+
+  inherit runtimeInputs;
+
+  text = ''
+    # writeShellApplication prepends this to PATH; it is stripped again so it doesn't leak into the sandbox.
+    WRAPPER_PATH=${lib.escapeShellArg (lib.makeBinPath runtimeInputs)}
+    BASELINE_PATH=${lib.escapeShellArg (lib.makeBinPath baseline)}
+    BASELINE_CLOSURE=${closure}/store-paths
+    SANDBOX_GITCONFIG=${gitconfig}
+    SANDBOX_CACERT=${cacert}/etc/ssl/certs/ca-bundle.crt
+    SANDBOX_SH=${bashInteractive}/bin/bash
+    SANDBOX_ENV=${coreutils}/bin/env
+    GIT_EMAIL=${lib.escapeShellArg gitEmail}
+    GITLAB_API_URL=${lib.escapeShellArg "https://${gitlabHost}"}
+  ''
+  + builtins.readFile ./claude-rc.sh;
+
+  meta = {
+    description = "Run claude remote-control inside a bubblewrap sandbox";
+    platforms = lib.platforms.linux;
+  };
+}

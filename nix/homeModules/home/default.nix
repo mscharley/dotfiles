@@ -12,6 +12,7 @@
     ./pager.nix
     ./shell.nix
     ./bash.nix
+    ./claude-rc.nix
     ./fish.nix
     ./zsh.nix
   ];
