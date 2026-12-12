@@ -7,8 +7,10 @@
   bubblewrap,
   cacert,
   coreutils,
+  curl,
   diffutils,
   findutils,
+  gawk,
   git,
   gnugrep,
   gnused,
@@ -33,8 +35,10 @@ let
   baseline = [
     bashInteractive
     coreutils
+    curl
     diffutils
     findutils
+    gawk
     git
     gnugrep
     gnused
