@@ -141,28 +141,12 @@ mv "$settings_json.tmp" "$settings_json"
 
 # --- Mounts ---
 
-args+=(
-	--unshare-all
-	--share-net
-	--die-with-parent
-	--proc /proc
-	--dev /dev
-	--tmpfs /tmp
-	--symlink "$SANDBOX_SH" /bin/sh
-	--symlink "$SANDBOX_ENV" /usr/bin/env
-	--bind "$fake_home" "$HOME"
-	--bind "$real_credentials" "$HOME/.claude/.credentials.json"
-	--bind "$project" "$project"
-)
-
-# Editable from outside the sandbox only, so a session can't rewrite its own instructions.
-if [[ -f $fake_home/.claude/CLAUDE.md ]]; then
-	args+=(--ro-bind "$fake_home/.claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md")
-fi
+# Read-write working folders: the project, any additional directories, and their git common dirs.
+work_dirs=("$project")
 
 git_common_dir="$(git -C "$project" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 if [[ -n $git_common_dir && $git_common_dir != "$project"/* ]]; then
-	args+=(--bind "$git_common_dir" "$git_common_dir")
+	work_dirs+=("$git_common_dir")
 fi
 
 # Extra folders come from the project's own permissions.additionalDirectories. The project is writable from inside
@@ -193,18 +177,57 @@ for dir in "${extra_dirs[@]}"; do
 		echo "claude-rc: not mounting additional directory $dir: it must be an existing folder under $code_root" >&2
 		continue
 	fi
-	args+=(--bind "$resolved" "$resolved")
+	work_dirs+=("$resolved")
 
 	dir_common="$(git -C "$resolved" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 	if [[ -n $dir_common && $dir_common != "$resolved"/* ]]; then
 		dir_common="$(realpath -e -- "$dir_common" 2>/dev/null || true)"
 		if [[ -n $dir_common && $dir_common == "$code_home"/* ]]; then
-			args+=(--bind "$dir_common" "$dir_common")
+			work_dirs+=("$dir_common")
 		else
 			echo "claude-rc: not mounting git dir for $resolved: it is outside $code_root" >&2
 		fi
 	fi
 done
+
+args+=(
+	--unshare-all
+	--share-net
+	--die-with-parent
+	--proc /proc
+	--dev /dev
+	--tmpfs /tmp
+	--symlink "$SANDBOX_SH" /bin/sh
+	--symlink "$SANDBOX_ENV" /usr/bin/env
+	--bind "$fake_home" "$HOME"
+	--bind "$real_credentials" "$HOME/.claude/.credentials.json"
+)
+
+# bwrap creates mount points for folders under $HOME inside the sandbox home, which is a real folder on disk. Cover
+# each top-level folder they live in with a tmpfs so those mount points don't pile up there, where every later
+# session (in any project) would see the names of earlier projects as empty folders.
+declare -A home_tops=()
+for dir in "${work_dirs[@]}"; do
+	if [[ $dir == "$HOME"/* ]]; then
+		rel="${dir#"$HOME"/}"
+		home_tops["${rel%%/*}"]=1
+	fi
+done
+for top in "${!home_tops[@]}"; do
+	case "$top" in
+	.claude | .claude.json | .ssh) ;;
+	*) args+=(--tmpfs "$HOME/$top") ;;
+	esac
+done
+
+for dir in "${work_dirs[@]}"; do
+	args+=(--bind "$dir" "$dir")
+done
+
+# Editable from outside the sandbox only, so a session can't rewrite its own instructions.
+if [[ -f $fake_home/.claude/CLAUDE.md ]]; then
+	args+=(--ro-bind "$fake_home/.claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md")
+fi
 
 for f in passwd group hosts resolv.conf nsswitch.conf localtime; do
 	if [[ -e /etc/$f ]]; then
