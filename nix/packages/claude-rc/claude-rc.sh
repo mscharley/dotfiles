@@ -153,6 +153,11 @@ args+=(
 	--bind "$project" "$project"
 )
 
+# Editable from outside the sandbox only, so a session can't rewrite its own instructions.
+if [[ -f $fake_home/.claude/CLAUDE.md ]]; then
+	args+=(--ro-bind "$fake_home/.claude/CLAUDE.md" "$HOME/.claude/CLAUDE.md")
+fi
+
 git_common_dir="$(git -C "$project" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 if [[ -n $git_common_dir && $git_common_dir != "$project"/* ]]; then
 	args+=(--bind "$git_common_dir" "$git_common_dir")
