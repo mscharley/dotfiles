@@ -5,8 +5,9 @@
 #
 # What the sandbox sees:
 #   - the project directory (rw), plus the git common dir if the project is itself a worktree
-#   - folders listed in the project's .claude/settings{,.local}.json permissions.additionalDirectories (rw), but
-#     only those that resolve to somewhere under $CODE_HOME (default ~/Projects)
+#   - folders from the project's .claude/settings{,.local}.json, but only those that resolve to somewhere under
+#     $CODE_HOME (default ~/Projects): permissions.additionalDirectories (rw), and allow Read(<folder>) rules for
+#     folders outside the project (ro)
 #   - the nix closure of: claude, the /nix/store entries of PATH, any store paths referenced by passed-through
 #     environment variables, and a fixed baseline toolset
 #   - a separate home at $XDG_STATE_HOME/claude-rc/home, mounted at the real $HOME path, with only the real
@@ -141,25 +142,53 @@ mv "$settings_json.tmp" "$settings_json"
 
 # --- Mounts ---
 
-# Read-write working folders: the project, any additional directories, and their git common dirs.
-work_dirs=("$project")
+# Working folders, as "rw <path>" or "ro <path>": the project, its additional directories and read-only sibling
+# folders, plus the git common dir of each where it lives elsewhere.
+mounts=("rw $project")
 
 git_common_dir="$(git -C "$project" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
 if [[ -n $git_common_dir && $git_common_dir != "$project"/* ]]; then
-	work_dirs+=("$git_common_dir")
+	mounts+=("rw $git_common_dir")
 fi
 
-# Extra folders come from the project's own permissions.additionalDirectories. The project is writable from inside
-# the sandbox, so only folders that resolve (symlinks included) to somewhere strictly under $CODE_HOME (default
-# ~/Projects) are mounted.
+# Extra folders come from the project's own settings, which are writable from inside the sandbox, so only folders
+# that resolve (symlinks included) to somewhere strictly under $CODE_HOME (default ~/Projects) are mounted:
+#   - permissions.additionalDirectories: read-write
+#   - allow Read(<folder>) rules for folders outside the project: read-only
 code_home=""
 code_root="${CODE_HOME:-$HOME/Projects}"
 if [[ -d $code_root ]]; then
 	code_home="$(realpath "$code_root")"
 fi
 
+settings_files=("$project/.claude/settings.json" "$project/.claude/settings.local.json")
+
+# Resolves a configured path to an existing folder under $CODE_HOME, or prints nothing.
+resolve_extra() {
+	local resolved
+	resolved="$(realpath -e -- "$1" 2>/dev/null || true)"
+	if [[ -n $code_home && -n $resolved && -d $resolved && $resolved == "$code_home"/* ]]; then
+		echo "$resolved"
+	fi
+}
+
+# Adds a folder and, if it lives elsewhere and is also under $CODE_HOME, its git common dir.
+add_mount() {
+	local mode="$1" dir="$2" common
+	mounts+=("$mode $dir")
+	common="$(git -C "$dir" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+	if [[ -n $common && $common != "$dir"/* ]]; then
+		common="$(resolve_extra "$common")"
+		if [[ -n $common ]]; then
+			mounts+=("$mode $common")
+		else
+			echo "claude-rc: not mounting git dir for $dir: it is outside $code_root" >&2
+		fi
+	fi
+}
+
 mapfile -t extra_dirs < <(
-	for f in "$project/.claude/settings.json" "$project/.claude/settings.local.json"; do
+	for f in "${settings_files[@]}"; do
 		[[ -f $f ]] && jq -r '.permissions.additionalDirectories[]? | strings' "$f" 2>/dev/null
 	done | sort -u
 )
@@ -172,22 +201,44 @@ for dir in "${extra_dirs[@]}"; do
 	/*) ;;
 	*) dir="$project/$dir" ;;
 	esac
-	resolved="$(realpath -e -- "$dir" 2>/dev/null || true)"
-	if [[ -z $code_home || -z $resolved || ! -d $resolved || $resolved != "$code_home"/* ]]; then
+	resolved="$(resolve_extra "$dir")"
+	if [[ -z $resolved ]]; then
 		echo "claude-rc: not mounting additional directory $dir: it must be an existing folder under $code_root" >&2
 		continue
 	fi
-	work_dirs+=("$resolved")
+	add_mount rw "$resolved"
+done
 
-	dir_common="$(git -C "$resolved" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
-	if [[ -n $dir_common && $dir_common != "$resolved"/* ]]; then
-		dir_common="$(realpath -e -- "$dir_common" 2>/dev/null || true)"
-		if [[ -n $dir_common && $dir_common == "$code_home"/* ]]; then
-			work_dirs+=("$dir_common")
-		else
-			echo "claude-rc: not mounting git dir for $resolved: it is outside $code_root" >&2
-		fi
+# Read rules use Claude's path anchors: //abs is absolute, ~/ is home, and /path, ./path or path are relative to the
+# project. A trailing /** or /* is allowed; anything else with glob characters is not a plain folder and is skipped.
+mapfile -t read_rules < <(
+	for f in "${settings_files[@]}"; do
+		[[ -f $f ]] && jq -r '.permissions.allow[]? | strings | capture("^Read\\((?<p>.+)\\)$").p' "$f" 2>/dev/null
+	done | sort -u
+)
+
+for rule in "${read_rules[@]}"; do
+	dir="$rule"
+	dir="${dir%/\*\*}"
+	dir="${dir%/\*}"
+	[[ $dir == *[\*\?\[]* ]] && continue
+	# shellcheck disable=SC2088 # matching a literal tilde, not expanding one
+	case "$dir" in
+	"~") dir="$HOME" ;;
+	"~/"*) dir="$HOME/${dir#"~/"}" ;;
+	//*) dir="/${dir#//}" ;;
+	/*) dir="$project$dir" ;;
+	*) dir="$project/${dir#./}" ;;
+	esac
+	resolved="$(realpath -e -- "$dir" 2>/dev/null || true)"
+	# Files, and folders inside the project, are covered by the project mount already.
+	[[ -n $resolved && -d $resolved ]] || continue
+	[[ $resolved == "$project" || $resolved == "$project"/* ]] && continue
+	if [[ -z $(resolve_extra "$resolved") ]]; then
+		echo "claude-rc: not mounting Read($rule): it must be a folder under $code_root" >&2
+		continue
 	fi
+	add_mount ro "$resolved"
 done
 
 args+=(
@@ -207,7 +258,8 @@ args+=(
 # each top-level folder they live in with a tmpfs so those mount points don't pile up there, where every later
 # session (in any project) would see the names of earlier projects as empty folders.
 declare -A home_tops=()
-for dir in "${work_dirs[@]}"; do
+for m in "${mounts[@]}"; do
+	dir="${m#* }"
 	if [[ $dir == "$HOME"/* ]]; then
 		rel="${dir#"$HOME"/}"
 		home_tops["${rel%%/*}"]=1
@@ -220,8 +272,23 @@ for top in "${!home_tops[@]}"; do
 	esac
 done
 
-for dir in "${work_dirs[@]}"; do
-	args+=(--bind "$dir" "$dir")
+# Parents before children, so a folder nested inside another mount isn't hidden by it. Where the same folder is
+# listed twice, read-write wins.
+declare -A mount_mode=()
+for m in "${mounts[@]}"; do
+	mode="${m%% *}"
+	dir="${m#* }"
+	if [[ ${mount_mode[$dir]:-} != rw ]]; then
+		mount_mode[$dir]="$mode"
+	fi
+done
+mapfile -t mount_order < <(for dir in "${!mount_mode[@]}"; do printf '%d\t%s\n' "${#dir}" "$dir"; done | sort -n | cut -f2-)
+for dir in "${mount_order[@]}"; do
+	if [[ ${mount_mode[$dir]} == rw ]]; then
+		args+=(--bind "$dir" "$dir")
+	else
+		args+=(--ro-bind "$dir" "$dir")
+	fi
 done
 
 # Editable from outside the sandbox only, so a session can't rewrite its own instructions.
