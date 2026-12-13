@@ -17,6 +17,11 @@
 # Environment passthrough: variables whose value references /nix/store (minus desktop/session noise), plus
 # terminal and locale variables. Devshell variables that don't reference the store are not passed through.
 #
+# Per-project files live under $XDG_STATE_HOME/claude-rc/projects: in <path>/ for the project at $CODE_HOME/<path>,
+# else in default/. Each file is looked up on its own, and the first copy found is used whole (never merged):
+#   - gitlab-token: the GitLab token for git push and the GitLab MCP
+# A linked worktree inside its main worktree uses the main worktree's <path>.
+#
 # Set CLAUDE_RC_SHELL=1 to run bash in the sandbox instead of claude; arguments go to bash (for debugging).
 
 die() {
@@ -28,6 +33,58 @@ project="$PWD"
 state="${XDG_STATE_HOME:-$HOME/.local/state}/claude-rc"
 fake_home="$state/home"
 real_credentials="$HOME/.claude/.credentials.json"
+
+toplevel="$(git -C "$project" rev-parse --show-toplevel 2>/dev/null || true)"
+if [[ -z $toplevel || $(realpath "$toplevel") != "$(realpath "$project")" ]]; then
+	die "run claude-rc from the root of a git working tree"
+fi
+
+code_home=""
+code_root="${CODE_HOME:-$HOME/Projects}"
+if [[ -d $code_root ]]; then
+	code_home="$(realpath "$code_root")"
+fi
+
+# --- Per-project state ---
+
+# The project's path under $CODE_HOME, or empty outside it. A linked worktree inside its main worktree (such as a
+# Claude bridge worktree) uses the main worktree's path. A bare repository has no main worktree.
+project_key=""
+key_dir="$(realpath "$project")"
+main_worktree="$(git -C "$project" worktree list --porcelain | awk '
+	NR == 1 { path = substr($0, 10) }
+	/^bare$/ { bare = 1 }
+	/^$/ { exit }
+	END { if (!bare) print path }
+')"
+if [[ -n $main_worktree ]]; then
+	main_worktree="$(realpath "$main_worktree")"
+	if [[ $key_dir == "$main_worktree"/* ]]; then
+		key_dir="$main_worktree"
+	fi
+fi
+if [[ -n $code_home && $key_dir == "$code_home"/* ]]; then
+	project_key="${key_dir#"$code_home"/}"
+	if [[ $project_key == default || $project_key == default/* ]]; then
+		die "$key_dir clashes with the defaults in $state/projects/default; move or rename the project"
+	fi
+fi
+
+# Prints the path of a per-project file: the project's copy if it exists, else the default copy, else nothing.
+state_file() {
+	local name="$1" dir
+	local dirs=("$state/projects/default")
+	if [[ -n $project_key ]]; then
+		dirs=("$state/projects/$project_key" "${dirs[@]}")
+	fi
+	for dir in "${dirs[@]}"; do
+		if [[ -e $dir/$name ]]; then
+			echo "$dir/$name"
+			return 0
+		fi
+	done
+	return 0
+}
 
 claude_bin="$(command -v claude || true)"
 [[ -n $claude_bin ]] || die "claude not found on PATH"
@@ -101,12 +158,13 @@ if [[ ! -f $signing_key ]]; then
 	cat "$signing_key.pub" >&2
 fi
 
-token_file="$state/gitlab-token"
-if [[ -r $token_file ]]; then
+token_file="$(state_file gitlab-token)"
+if [[ -n $token_file ]]; then
+	echo "claude-rc: using GitLab token $token_file" >&2
 	# glab only sends an env-var token to GITLAB_HOST or hosts in its (empty, here) config file.
 	args+=(--setenv GITLAB_TOKEN "$(<"$token_file")" --setenv GITLAB_HOST "$GITLAB_HOST")
 else
-	echo "claude-rc: $token_file not found; git push and the GitLab MCP will not authenticate" >&2
+	echo "claude-rc: no gitlab-token in $state/projects/${project_key:+$project_key or $state/projects/}default; git push and the GitLab MCP will not authenticate" >&2
 fi
 
 # Enforced on every launch so a session can't persistently re-enable synced services.
@@ -155,12 +213,6 @@ fi
 # that resolve (symlinks included) to somewhere strictly under $CODE_HOME (default ~/Projects) are mounted:
 #   - permissions.additionalDirectories: read-write
 #   - allow Read(<folder>) rules for folders outside the project: read-only
-code_home=""
-code_root="${CODE_HOME:-$HOME/Projects}"
-if [[ -d $code_root ]]; then
-	code_home="$(realpath "$code_root")"
-fi
-
 settings_files=("$project/.claude/settings.json" "$project/.claude/settings.local.json")
 
 # Resolves a configured path to an existing folder under $CODE_HOME, or prints nothing.

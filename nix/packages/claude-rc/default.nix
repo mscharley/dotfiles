@@ -15,10 +15,12 @@
   gnugrep,
   gnused,
   jq,
+  yq-go,
   nix,
   openssh,
   procps,
   ripgrep,
+  which,
 
   # Identity used for commits made inside the sandbox.
   gitName ? "Claude",
@@ -35,6 +37,7 @@ let
   baseline = [
     bashInteractive
     coreutils
+    which
     curl
     diffutils
     findutils
@@ -45,6 +48,7 @@ let
     openssh
     procps
     ripgrep
+    yq-go
   ]
   ++ extraPackages;
 
