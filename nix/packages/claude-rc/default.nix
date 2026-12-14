@@ -29,6 +29,8 @@
   gitlabHost ? "gitlab.com",
   # gitlab-mcp tool profile (GITLAB_PROFILE) for the sandboxed MCP server; null uses gitlab-mcp's default.
   gitlabProfile ? null,
+  # GitHub MCP toolsets (X-MCP-Toolsets) for the hosted server; null sends no header and uses the server's default.
+  githubToolsets ? null,
   # Extra tools made available inside the sandbox, e.g. local MCP servers.
   extraPackages ? [ ],
 }:
@@ -70,6 +72,11 @@ let
       insteadOf = ssh://git@${gitlabHost}/
     [credential "https://${gitlabHost}"]
       helper = "!f() { test \"$1\" = get || exit 0; echo username=oauth2; echo \"password=$GITLAB_TOKEN\"; }; f"
+    [url "https://github.com/"]
+      insteadOf = git@github.com:
+      insteadOf = ssh://git@github.com/
+    [credential "https://github.com"]
+      helper = "!f() { test \"$1\" = get || exit 0; echo username=x-access-token; echo \"password=$GITHUB_TOKEN\"; }; f"
   '';
 
   closure = closureInfo {
@@ -107,6 +114,9 @@ writeShellApplication {
     GITLAB_HOST=${lib.escapeShellArg gitlabHost}
     GITLAB_API_URL=${lib.escapeShellArg "https://${gitlabHost}"}
     GITLAB_PROFILE=${lib.escapeShellArg (if gitlabProfile == null then "" else gitlabProfile)}
+    GITHUB_TOOLSETS=${
+      lib.escapeShellArg (if githubToolsets == null then "" else lib.concatStringsSep "," githubToolsets)
+    }
   ''
   + builtins.readFile ./claude-rc.sh;
 

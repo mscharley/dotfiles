@@ -20,6 +20,7 @@
 # Per-project files live under $XDG_STATE_HOME/claude-rc/projects: in <path>/ for the project at $CODE_HOME/<path>,
 # else in default/. Each file is looked up on its own, and the first copy found is used whole (never merged):
 #   - gitlab-token: the GitLab token for git push and the GitLab MCP
+#   - github-token: the GitHub token for git push, gh and the GitHub MCP (which is only configured if this exists)
 # A linked worktree inside its main worktree uses the main worktree's <path>.
 #
 # Set CLAUDE_RC_SHELL=1 to run bash in the sandbox instead of claude; arguments go to bash (for debugging).
@@ -167,11 +168,21 @@ else
 	echo "claude-rc: no gitlab-token in $state/projects/${project_key:+$project_key or $state/projects/}default; git push and the GitLab MCP will not authenticate" >&2
 fi
 
+github_token_file="$(state_file github-token)"
+github_mcp=""
+if [[ -n $github_token_file ]]; then
+	echo "claude-rc: using GitHub token $github_token_file" >&2
+	# gh reads GITHUB_TOKEN for github.com; the git credential helper and the GitHub MCP read it too.
+	args+=(--setenv GITHUB_TOKEN "$(<"$github_token_file")")
+	github_mcp=1
+fi
+
 # Enforced on every launch so a session can't persistently re-enable synced services.
 claude_json="$fake_home/.claude.json"
 [[ -s $claude_json ]] || echo '{}' >"$claude_json"
-# shellcheck disable=SC2016 # ${GITLAB_TOKEN} is expanded by claude, not the shell.
-jq --arg url "$GITLAB_API_URL" --arg profile "$GITLAB_PROFILE" '
+# shellcheck disable=SC2016 # ${GITLAB_TOKEN} and ${GITHUB_TOKEN} are expanded by claude, not the shell.
+jq --arg url "$GITLAB_API_URL" --arg profile "$GITLAB_PROFILE" --arg github "$github_mcp" \
+	--arg toolsets "$GITHUB_TOOLSETS" '
 	.mcpServers = {
 		gitlab: {
 			type: "stdio",
@@ -183,6 +194,17 @@ jq --arg url "$GITLAB_API_URL" --arg profile "$GITLAB_PROFILE" '
 			)
 		}
 	}
+	# GitHub hosts this MCP server, so no local package is needed: the token file alone turns it on.
+	+ (if $github == "" then {} else {
+		github: {
+			type: "http",
+			url: "https://api.githubcopilot.com/mcp/",
+			headers: (
+				{ Authorization: "Bearer ${GITHUB_TOKEN}" }
+				+ (if $toolsets == "" then {} else { "X-MCP-Toolsets": $toolsets } end)
+			)
+		}
+	} end)
 ' "$claude_json" >"$claude_json.tmp"
 mv "$claude_json.tmp" "$claude_json"
 

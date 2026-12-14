@@ -41,6 +41,22 @@ in
       description = "`GITLAB_PROFILE` for the sandboxed GitLab MCP server. `null` uses gitlab-mcp's default.";
     };
 
+    github.toolsets = lib.mkOption {
+      type = lib.types.nullOr (lib.types.listOf lib.types.str);
+      default = null;
+      example = [
+        "repos"
+        "issues"
+        "pull_requests"
+        "actions"
+      ];
+      description = ''
+        Toolsets for the sandboxed GitHub MCP server, sent as `X-MCP-Toolsets`. `null` sends no header, so the
+        server uses its own default toolsets. The GitHub MCP server is only configured when a `github-token` file
+        exists.
+      '';
+    };
+
     extraPackages = lib.mkOption {
       type = lib.types.listOf lib.types.package;
       default = [ ];
@@ -63,6 +79,7 @@ in
         gitEmail = cfg.git.email;
         gitlabHost = cfg.gitlab.host;
         gitlabProfile = cfg.gitlab.profile;
+        githubToolsets = cfg.github.toolsets;
         inherit (cfg) extraPackages;
       })
     ];
