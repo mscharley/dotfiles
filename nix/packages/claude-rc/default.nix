@@ -1,6 +1,7 @@
 {
   lib,
   writeShellApplication,
+  writeShellScript,
   writeText,
   closureInfo,
   bashInteractive,
@@ -11,7 +12,9 @@
   diffutils,
   findutils,
   gawk,
+  gh,
   git,
+  glab,
   gnugrep,
   gnused,
   jq,
@@ -20,21 +23,47 @@
   openssh,
   procps,
   ripgrep,
+  socat,
   which,
 
   # Identity used for commits made inside the sandbox.
   gitName ? "Claude",
   gitEmail ? "claude@localhost",
-  # GitLab instance pushed to over HTTPS with the sandbox's group access token.
-  gitlabHost ? "gitlab.com",
-  # gitlab-mcp tool profile (GITLAB_PROFILE) for the sandboxed MCP server; null uses gitlab-mcp's default.
-  gitlabProfile ? null,
-  # GitHub MCP toolsets (X-MCP-Toolsets) for the hosted server; null sends no header and uses the server's default.
-  githubToolsets ? null,
-  # Extra tools made available inside the sandbox, e.g. local MCP servers.
+  # The hosted GitHub MCP server, gh and HTTPS pushes to github.com. Needs a github-token file when enabled.
+  #   toolsets: X-MCP-Toolsets for the server; null sends no header and uses the server's default.
+  github ? { },
+  # The local GitLab MCP server, glab and HTTPS pushes to the GitLab host. Needs a gitlab-token file when enabled.
+  #   host: GitLab instance; profile: GITLAB_PROFILE (null uses gitlab-mcp's default); package: the gitlab-mcp server.
+  gitlab ? { },
+  # The AWS MCP server, through mcp-proxy-for-aws running outside the sandbox with the host's AWS credentials.
+  #   profiles, endpoint, region (null for the default), readOnly; package: mcp-proxy-for-aws.
+  aws ? { },
+  # Extra tools made available inside the sandbox.
   extraPackages ? [ ],
 }:
 let
+  githubCfg = {
+    enable = false;
+    toolsets = null;
+  }
+  // github;
+  gitlabCfg = {
+    enable = false;
+    host = "gitlab.com";
+    profile = null;
+    package = null;
+  }
+  // gitlab;
+  awsCfg = {
+    enable = false;
+    profiles = [ ];
+    endpoint = "https://aws-mcp.us-east-1.api.aws/mcp";
+    region = null;
+    readOnly = false;
+    package = null;
+  }
+  // aws;
+
   # Always available inside the sandbox, in addition to whatever the devshell provides.
   baseline = [
     bashInteractive
@@ -52,31 +81,60 @@ let
     ripgrep
     yq-go
   ]
+  ++ lib.optional githubCfg.enable gh
+  ++ lib.optionals gitlabCfg.enable [
+    glab
+    gitlabCfg.package
+  ]
+  # Only the client end of the AWS socket; the proxy itself stays outside the sandbox.
+  ++ lib.optional awsCfg.enable socat
   ++ extraPackages;
 
   # user.signingKey is set at runtime by the wrapper because it depends on $HOME.
-  gitconfig = writeText "claude-rc-gitconfig" ''
-    [user]
-      name = ${gitName}
-      email = ${gitEmail}
-    [gpg]
-      format = ssh
-    [commit]
-      gpgSign = true
-    [tag]
-      gpgSign = true
-    [init]
-      defaultBranch = main
-    [url "https://${gitlabHost}/"]
-      insteadOf = git@${gitlabHost}:
-      insteadOf = ssh://git@${gitlabHost}/
-    [credential "https://${gitlabHost}"]
-      helper = "!f() { test \"$1\" = get || exit 0; echo username=oauth2; echo \"password=$GITLAB_TOKEN\"; }; f"
-    [url "https://github.com/"]
-      insteadOf = git@github.com:
-      insteadOf = ssh://git@github.com/
-    [credential "https://github.com"]
-      helper = "!f() { test \"$1\" = get || exit 0; echo username=x-access-token; echo \"password=$GITHUB_TOKEN\"; }; f"
+  gitconfig = writeText "claude-rc-gitconfig" (
+    ''
+      [user]
+        name = ${gitName}
+        email = ${gitEmail}
+      [gpg]
+        format = ssh
+      [commit]
+        gpgSign = true
+      [tag]
+        gpgSign = true
+      [init]
+        defaultBranch = main
+    ''
+    + lib.optionalString gitlabCfg.enable ''
+      [url "https://${gitlabCfg.host}/"]
+        insteadOf = git@${gitlabCfg.host}:
+        insteadOf = ssh://git@${gitlabCfg.host}/
+      [credential "https://${gitlabCfg.host}"]
+        helper = "!f() { test \"$1\" = get || exit 0; echo username=oauth2; echo \"password=$GITLAB_TOKEN\"; }; f"
+    ''
+    + lib.optionalString githubCfg.enable ''
+      [url "https://github.com/"]
+        insteadOf = git@github.com:
+        insteadOf = ssh://git@github.com/
+      [credential "https://github.com"]
+        helper = "!f() { test \"$1\" = get || exit 0; echo username=x-access-token; echo \"password=$GITHUB_TOKEN\"; }; f"
+    ''
+  );
+
+  # Runs on the host, outside the sandbox, once for each connection to the AWS socket. Not part of the sandbox
+  # closure, so the proxy, boto3 and the host's AWS credentials stay out of reach of the model.
+  awsLauncher = writeShellScript "claude-rc-aws-mcp" ''
+    exec ${lib.getExe awsCfg.package} ${
+      lib.escapeShellArgs (
+        [ awsCfg.endpoint ]
+        ++ lib.optionals (awsCfg.profiles != [ ]) ([ "--profile" ] ++ awsCfg.profiles)
+        ++ lib.optionals (awsCfg.region != null) [
+          "--region"
+          awsCfg.region
+        ]
+        ++ lib.optional awsCfg.readOnly "--read-only"
+      )
+    }
   '';
 
   closure = closureInfo {
@@ -95,7 +153,15 @@ let
     nix
     openssh
   ];
+
+  flag = enabled: lib.escapeShellArg (if enabled then "1" else "");
 in
+assert lib.assertMsg (
+  !gitlabCfg.enable || gitlabCfg.package != null
+) "claude-rc: gitlab.package must be set when the GitLab MCP is enabled";
+assert lib.assertMsg (
+  !awsCfg.enable || awsCfg.package != null
+) "claude-rc: aws.package must be set when the AWS MCP is enabled";
 writeShellApplication {
   name = "claude-rc";
 
@@ -111,12 +177,19 @@ writeShellApplication {
     SANDBOX_SH=${bashInteractive}/bin/bash
     SANDBOX_ENV=${coreutils}/bin/env
     GIT_EMAIL=${lib.escapeShellArg gitEmail}
-    GITLAB_HOST=${lib.escapeShellArg gitlabHost}
-    GITLAB_API_URL=${lib.escapeShellArg "https://${gitlabHost}"}
-    GITLAB_PROFILE=${lib.escapeShellArg (if gitlabProfile == null then "" else gitlabProfile)}
+    MCP_GITHUB=${flag githubCfg.enable}
+    MCP_GITLAB=${flag gitlabCfg.enable}
+    MCP_AWS=${flag awsCfg.enable}
+    GITLAB_HOST=${lib.escapeShellArg gitlabCfg.host}
+    GITLAB_API_URL=${lib.escapeShellArg "https://${gitlabCfg.host}"}
+    GITLAB_PROFILE=${lib.escapeShellArg (if gitlabCfg.profile == null then "" else gitlabCfg.profile)}
     GITHUB_TOOLSETS=${
-      lib.escapeShellArg (if githubToolsets == null then "" else lib.concatStringsSep "," githubToolsets)
+      lib.escapeShellArg (
+        if githubCfg.toolsets == null then "" else lib.concatStringsSep "," githubCfg.toolsets
+      )
     }
+    AWS_MCP_LAUNCHER=${if awsCfg.enable then awsLauncher else "''"}
+    SOCAT=${socat}/bin/socat
   ''
   + builtins.readFile ./claude-rc.sh;
 

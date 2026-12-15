@@ -19,9 +19,17 @@
 #
 # Per-project files live under $XDG_STATE_HOME/claude-rc/projects: in <path>/ for the project at $CODE_HOME/<path>,
 # else in default/. Each file is looked up on its own, and the first copy found is used whole (never merged):
-#   - gitlab-token: the GitLab token for git push and the GitLab MCP
-#   - github-token: the GitHub token for git push, gh and the GitHub MCP (which is only configured if this exists)
-# A linked worktree inside its main worktree uses the main worktree's <path>.
+#   - gitlab-token: the GitLab token for git push, glab and the GitLab MCP
+#   - github-token: the GitHub token for git push, gh and the GitHub MCP
+# A linked worktree inside its main worktree uses the main worktree's <path>. Each token is read only when its MCP is
+# enabled in the nix configuration, and claude-rc fails to start if an enabled MCP has no token.
+#
+# The AWS MCP proxy runs on the host, outside the sandbox, with the host's AWS credentials. Only a unix socket to it
+# is mounted at /run/claude-rc/aws.sock, so ~/.aws and AWS_* variables never enter the sandbox.
+#
+# Why AWS is brokered but the forge tokens are not: ~/.aws holds many login profiles, and the sandbox may use only an
+# allowed subset of them (the proxy's --profile list), so the credentials must stay outside. Each forge token is one
+# dedicated bot token, and gh, glab and git push inside the sandbox need it directly, so it must be inside anyway.
 #
 # Set CLAUDE_RC_SHELL=1 to run bash in the sandbox instead of claude; arguments go to bash (for debugging).
 
@@ -34,6 +42,8 @@ project="$PWD"
 state="${XDG_STATE_HOME:-$HOME/.local/state}/claude-rc"
 fake_home="$state/home"
 real_credentials="$HOME/.claude/.credentials.json"
+# Where the AWS MCP proxy's socket folder is mounted inside the sandbox.
+aws_sandbox_dir="/run/claude-rc"
 
 toplevel="$(git -C "$project" rev-parse --show-toplevel 2>/dev/null || true)"
 if [[ -z $toplevel || $(realpath "$toplevel") != "$(realpath "$project")" ]]; then
@@ -111,7 +121,7 @@ while IFS= read -r -d '' entry; do
 		;;
 	PATH | HOME | USER | SHELL | PWD | OLDPWD | _ | SHLVL | TMPDIR | \
 		SSL_CERT_FILE | NIX_SSL_CERT_FILE | GIT_* | DIRENV_* | XDG_* | DBUS_* | SSH_* | GIO_* | GTK_* | GDK_* | \
-		QT_* | NIXPKGS_QT* | KDE_* | KPACKAGE_* | XCURSOR_* | CUPS_* | DESKTOP_SESSION | DISPLAY | WAYLAND_* | CLAUDE_RC_* | CLAUDECODE | CLAUDE_CODE_* | ANTHROPIC_* | DISABLE_*)
+		QT_* | NIXPKGS_QT* | KDE_* | KPACKAGE_* | XCURSOR_* | CUPS_* | DESKTOP_SESSION | DISPLAY | WAYLAND_* | CLAUDE_RC_* | CLAUDECODE | CLAUDE_CODE_* | ANTHROPIC_* | DISABLE_* | AWS_*)
 		continue
 		;;
 	esac
@@ -159,31 +169,55 @@ if [[ ! -f $signing_key ]]; then
 	cat "$signing_key.pub" >&2
 fi
 
-token_file="$(state_file gitlab-token)"
-if [[ -n $token_file ]]; then
-	echo "claude-rc: using GitLab token $token_file" >&2
+# Prints the path of a token file for an enabled MCP server, or fails with instructions to provide one.
+require_token() {
+	local name="$1" what="$2" file
+	file="$(state_file "$name")"
+	if [[ -z $file ]]; then
+		{
+			echo "claude-rc: the $what MCP server is enabled, but no $name file was found."
+			echo "claude-rc: put the token in one of these files, and make it readable only by you (chmod 600):"
+			[[ -z $project_key ]] || echo "claude-rc:   $state/projects/$project_key/$name (this project only)"
+			echo "claude-rc:   $state/projects/default/$name (every project)"
+			echo "claude-rc: or disable dotfiles.claude-rc.mcp.${what,,}.enable in your home-manager configuration."
+		} >&2
+		exit 1
+	fi
+	echo "claude-rc: using $what token $file" >&2
+	echo "$file"
+}
+
+if [[ -n $MCP_GITLAB ]]; then
+	token_file="$(require_token gitlab-token GitLab)"
 	# glab only sends an env-var token to GITLAB_HOST or hosts in its (empty, here) config file.
 	args+=(--setenv GITLAB_TOKEN "$(<"$token_file")" --setenv GITLAB_HOST "$GITLAB_HOST")
-else
-	echo "claude-rc: no gitlab-token in $state/projects/${project_key:+$project_key or $state/projects/}default; git push and the GitLab MCP will not authenticate" >&2
 fi
 
-github_token_file="$(state_file github-token)"
-github_mcp=""
-if [[ -n $github_token_file ]]; then
-	echo "claude-rc: using GitHub token $github_token_file" >&2
+if [[ -n $MCP_GITHUB ]]; then
+	token_file="$(require_token github-token GitHub)"
 	# gh reads GITHUB_TOKEN for github.com; the git credential helper and the GitHub MCP read it too.
-	args+=(--setenv GITHUB_TOKEN "$(<"$github_token_file")")
-	github_mcp=1
+	args+=(--setenv GITHUB_TOKEN "$(<"$token_file")")
+fi
+
+if [[ -n $MCP_AWS && ! -d $HOME/.aws && -z ${AWS_ACCESS_KEY_ID:-} ]]; then
+	{
+		echo "claude-rc: the AWS MCP server is enabled, but no AWS credentials were found."
+		echo "claude-rc: configure them on this computer with 'aws configure' or 'aws sso login' (which write ~/.aws),"
+		echo "claude-rc: or set AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY before you run claude-rc."
+		echo "claude-rc: or disable dotfiles.claude-rc.mcp.aws.enable in your home-manager configuration."
+	} >&2
+	exit 1
 fi
 
 # Enforced on every launch so a session can't persistently re-enable synced services.
 claude_json="$fake_home/.claude.json"
 [[ -s $claude_json ]] || echo '{}' >"$claude_json"
 # shellcheck disable=SC2016 # ${GITLAB_TOKEN} and ${GITHUB_TOKEN} are expanded by claude, not the shell.
-jq --arg url "$GITLAB_API_URL" --arg profile "$GITLAB_PROFILE" --arg github "$github_mcp" \
-	--arg toolsets "$GITHUB_TOOLSETS" '
-	.mcpServers = {
+jq --arg gitlab "$MCP_GITLAB" --arg url "$GITLAB_API_URL" --arg profile "$GITLAB_PROFILE" \
+	--arg github "$MCP_GITHUB" --arg toolsets "$GITHUB_TOOLSETS" \
+	--arg aws "$MCP_AWS" --arg aws_socket "$aws_sandbox_dir/aws.sock" '
+	.mcpServers = {}
+	+ (if $gitlab == "" then {} else {
 		gitlab: {
 			type: "stdio",
 			command: "gitlab-mcp",
@@ -193,8 +227,16 @@ jq --arg url "$GITLAB_API_URL" --arg profile "$GITLAB_PROFILE" --arg github "$gi
 				+ (if $profile == "" then {} else { GITLAB_PROFILE: $profile } end)
 			)
 		}
-	}
-	# GitHub hosts this MCP server, so no local package is needed: the token file alone turns it on.
+	} end)
+	# The proxy runs outside the sandbox (see "AWS MCP proxy" below); this only connects to its socket.
+	+ (if $aws == "" then {} else {
+		aws: {
+			type: "stdio",
+			command: "socat",
+			args: ["STDIO", ("UNIX-CONNECT:" + $aws_socket)]
+		}
+	} end)
+	# GitHub hosts this MCP server, so no local package is needed.
 	+ (if $github == "" then {} else {
 		github: {
 			type: "http",
@@ -398,6 +440,9 @@ args+=(
 
 # --- Run ---
 
+aws_host_dir=""
+aws_listener=""
+
 # shellcheck disable=SC2329 # invoked via trap
 cleanup() {
 	shopt -s nullglob
@@ -405,10 +450,32 @@ cleanup() {
 	for wt in "$project"/.claude/worktrees/bridge-*; do
 		git -C "$project" worktree remove "$wt" >/dev/null 2>&1 || true
 	done
+	# Proxies already started for a session exit on their own when the sandbox closes its end of the socket.
+	[[ -z $aws_listener ]] || kill "$aws_listener" 2>/dev/null || true
+	[[ -z $aws_host_dir ]] || rm -rf "$aws_host_dir"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# --- AWS MCP proxy ---
+
+# The proxy runs here, outside the sandbox, so it can read the host's AWS credentials while the sandbox can't. socat
+# starts one proxy for each connection, which is one for each Claude session. Only the socket's folder is mounted.
+if [[ -n $MCP_AWS ]]; then
+	aws_host_dir="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/claude-rc.XXXXXXXX")"
+	# A unix socket path is limited to 108 bytes, including the terminating NUL; socat silently truncates longer ones.
+	((${#aws_host_dir} + 9 <= 107)) || die "the AWS MCP socket path under $aws_host_dir is too long; set a shorter XDG_RUNTIME_DIR"
+	"$SOCAT" "UNIX-LISTEN:$aws_host_dir/aws.sock,fork,mode=600" "EXEC:$AWS_MCP_LAUNCHER" &
+	aws_listener=$!
+	for _ in {1..50}; do
+		[[ -S $aws_host_dir/aws.sock ]] && break
+		kill -0 "$aws_listener" 2>/dev/null || die "the AWS MCP socket listener exited; see the socat error above"
+		sleep 0.1
+	done
+	[[ -S $aws_host_dir/aws.sock ]] || die "the AWS MCP socket did not appear in $aws_host_dir"
+	args+=(--bind "$aws_host_dir" "$aws_sandbox_dir")
+fi
 
 if [[ -n ${CLAUDE_RC_SHELL:-} ]]; then
 	cmd=("$SANDBOX_SH" "$@")
