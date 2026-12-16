@@ -1,5 +1,29 @@
 {
   "nodes": {
+    "claude-rc": {
+      "inputs": {
+        "flake-parts": [
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "rust-overlay": "rust-overlay"
+      },
+      "locked": {
+        "lastModified": 1797422227,
+        "narHash": "sha256-MEbYu65Qgm50jwDH4mBrgjLV+k6CVkAbDiexm1phyfQ=",
+        "owner": "zantarix",
+        "repo": "claude-rc",
+        "rev": "d0ec8177f25c475d1ca2002deda7907aa64a08a8",
+        "type": "gitlab"
+      },
+      "original": {
+        "owner": "zantarix",
+        "repo": "claude-rc",
+        "type": "gitlab"
+      }
+    },
     "flake-compat": {
       "flake": false,
       "locked": {
@@ -127,10 +151,32 @@
     },
     "root": {
       "inputs": {
+        "claude-rc": "claude-rc",
         "flake-parts": "flake-parts",
         "home-manager": "home-manager",
         "nixpkgs": "nixpkgs",
         "nvf": "nvf"
+      }
+    },
+    "rust-overlay": {
+      "inputs": {
+        "nixpkgs": [
+          "claude-rc",
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797370063,
+        "narHash": "sha256-eUN58efT6bJOnL0VUJiKC3oiAhCUe/hc82OCrCYX+/o=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "e26da0b6ef2c5113ebfbfb137d1df67d9804a19b",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
       }
     }
   },

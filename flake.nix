@@ -14,6 +14,12 @@
       url = "github:notashelf/nvf/main";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    claude-rc = {
+      url = "gitlab:zantarix/claude-rc";
+      inputs.nixpkgs.follows = "nixpkgs";
+      inputs.flake-parts.follows = "flake-parts";
+    };
   };
 
   outputs =
@@ -21,7 +27,18 @@
     inputs.flake-parts.lib.mkFlake { inherit inputs; } (
       { ... }:
       let
-        overlay = import ./nix/overlays/default.nix inputs;
+        # The claude-rc overlay adds the MCP server packages that the users install on the host.
+        overlay = inputs.nixpkgs.lib.composeManyExtensions [
+          inputs.claude-rc.overlays.default
+          (import ./nix/overlays/default.nix inputs)
+        ];
+        # The claude-rc flake owns `programs.claude-rc`. ./nix/homeModules/home only sets its defaults.
+        homeModule = {
+          imports = [
+            ./nix/homeModules/home
+            inputs.claude-rc.homeManagerModules.default
+          ];
+        };
       in
       {
         imports = [
@@ -37,7 +54,7 @@
         flake =
           { ... }:
           {
-            homeModules.home = ./nix/homeModules/home;
+            homeModules.home = homeModule;
             homeModules.linux-desktop = ./nix/homeModules/linux-desktop;
             overlays.default = overlay;
           };
@@ -55,7 +72,7 @@
               (inputs.home-manager.lib.homeManagerConfiguration {
                 inherit pkgs;
                 modules = [
-                  ./nix/homeModules/home
+                  homeModule
                   {
                     home.username = "check";
                     home.homeDirectory = "/home/check";
