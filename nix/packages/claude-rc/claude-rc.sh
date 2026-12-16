@@ -21,6 +21,10 @@
 # else in default/. Each file is looked up on its own, and the first copy found is used whole (never merged):
 #   - gitlab-token: the GitLab token for git push, glab and the GitLab MCP
 #   - github-token: the GitHub token for git push, gh and the GitHub MCP
+#   - atlassian-token: the Atlassian service account API key, or a personal API token if an email is configured
+#   - circleci-token: the CircleCI personal API token for the circleci CLI and its MCP
+#   - sonarqube-token: the SonarQube Cloud user token for the SonarQube MCP
+#   - newrelic-token: the New Relic User API key (NRAK-...) for the New Relic MCP
 # A linked worktree inside its main worktree uses the main worktree's <path>. Each token is read only when its MCP is
 # enabled in the nix configuration, and claude-rc fails to start if an enabled MCP has no token.
 #
@@ -169,9 +173,10 @@ if [[ ! -f $signing_key ]]; then
 	cat "$signing_key.pub" >&2
 fi
 
-# Prints the path of a token file for an enabled MCP server, or fails with instructions to provide one.
+# Prints the path of a token file for an enabled MCP server, or fails with instructions to provide one. The option name
+# under dotfiles.claude-rc.mcp defaults to the lowercased display name.
 require_token() {
-	local name="$1" what="$2" file
+	local name="$1" what="$2" option="${3:-${2,,}}" file
 	file="$(state_file "$name")"
 	if [[ -z $file ]]; then
 		{
@@ -179,7 +184,7 @@ require_token() {
 			echo "claude-rc: put the token in one of these files, and make it readable only by you (chmod 600):"
 			[[ -z $project_key ]] || echo "claude-rc:   $state/projects/$project_key/$name (this project only)"
 			echo "claude-rc:   $state/projects/default/$name (every project)"
-			echo "claude-rc: or disable dotfiles.claude-rc.mcp.${what,,}.enable in your home-manager configuration."
+			echo "claude-rc: or disable dotfiles.claude-rc.mcp.${option}.enable in your home-manager configuration."
 		} >&2
 		exit 1
 	fi
@@ -199,6 +204,39 @@ if [[ -n $MCP_GITHUB ]]; then
 	args+=(--setenv GITHUB_TOKEN "$(<"$token_file")")
 fi
 
+if [[ -n $MCP_ATLASSIAN ]]; then
+	token_file="$(require_token atlassian-token Atlassian)"
+	# The whole Authorization header value, which claude expands into the Atlassian MCP's headers.
+	if [[ -n $ATLASSIAN_EMAIL ]]; then
+		atlassian_auth="Basic $(printf '%s:%s' "$ATLASSIAN_EMAIL" "$(<"$token_file")" | base64 -w0)"
+	else
+		atlassian_auth="Bearer $(<"$token_file")"
+	fi
+	args+=(--setenv ATLASSIAN_AUTHORIZATION "$atlassian_auth")
+fi
+
+if [[ -n $MCP_CIRCLECI ]]; then
+	token_file="$(require_token circleci-token CircleCI)"
+	# The circleci CLI reads CIRCLE_TOKEN and CIRCLE_HOST before its own config file. Its update check is pointless for
+	# a nix-store binary, and its telemetry would report every MCP tool call.
+	args+=(
+		--setenv CIRCLE_TOKEN "$(<"$token_file")"
+		--setenv CIRCLE_NO_UPDATE_CHECK 1
+		--setenv CIRCLE_NO_TELEMETRY 1
+	)
+	[[ -z $CIRCLECI_HOST ]] || args+=(--setenv CIRCLE_HOST "$CIRCLECI_HOST")
+fi
+
+if [[ -n $MCP_SONARQUBE ]]; then
+	token_file="$(require_token sonarqube-token SonarQube)"
+	args+=(--setenv SONARQUBE_TOKEN "$(<"$token_file")")
+fi
+
+if [[ -n $MCP_NEWRELIC ]]; then
+	token_file="$(require_token newrelic-token "New Relic" newrelic)"
+	args+=(--setenv NEW_RELIC_API_KEY "$(<"$token_file")")
+fi
+
 if [[ -n $MCP_AWS && ! -d $HOME/.aws && -z ${AWS_ACCESS_KEY_ID:-} ]]; then
 	{
 		echo "claude-rc: the AWS MCP server is enabled, but no AWS credentials were found."
@@ -212,10 +250,15 @@ fi
 # Enforced on every launch so a session can't persistently re-enable synced services.
 claude_json="$fake_home/.claude.json"
 [[ -s $claude_json ]] || echo '{}' >"$claude_json"
-# shellcheck disable=SC2016 # ${GITLAB_TOKEN} and ${GITHUB_TOKEN} are expanded by claude, not the shell.
+# shellcheck disable=SC2016 # ${GITLAB_TOKEN} and the other ${...} tokens are expanded by claude, not the shell.
 jq --arg gitlab "$MCP_GITLAB" --arg url "$GITLAB_API_URL" --arg profile "$GITLAB_PROFILE" \
 	--arg github "$MCP_GITHUB" --arg toolsets "$GITHUB_TOOLSETS" \
-	--arg aws "$MCP_AWS" --arg aws_socket "$aws_sandbox_dir/aws.sock" '
+	--arg aws "$MCP_AWS" --arg aws_socket "$aws_sandbox_dir/aws.sock" \
+	--arg atlassian "$MCP_ATLASSIAN" --arg atlassian_url "$ATLASSIAN_MCP_URL" \
+	--arg circleci "$MCP_CIRCLECI" \
+	--arg sonarqube "$MCP_SONARQUBE" --arg sonarqube_url "$SONARQUBE_MCP_URL" --arg sonarqube_org "$SONARQUBE_ORG" \
+	--arg sonarqube_read_only "$SONARQUBE_READ_ONLY" --arg sonarqube_toolsets "$SONARQUBE_TOOLSETS" \
+	--arg newrelic "$MCP_NEWRELIC" --arg newrelic_url "$NEWRELIC_MCP_URL" --arg newrelic_tags "$NEWRELIC_INCLUDE_TAGS" '
 	.mcpServers = {}
 	+ (if $gitlab == "" then {} else {
 		gitlab: {
@@ -244,6 +287,48 @@ jq --arg gitlab "$MCP_GITLAB" --arg url "$GITLAB_API_URL" --arg profile "$GITLAB
 			headers: (
 				{ Authorization: "Bearer ${GITHUB_TOKEN}" }
 				+ (if $toolsets == "" then {} else { "X-MCP-Toolsets": $toolsets } end)
+			)
+		}
+	} end)
+	# Atlassian hosts this MCP server. A token in the header avoids the OAuth browser flow.
+	+ (if $atlassian == "" then {} else {
+		atlassian: {
+			type: "http",
+			url: $atlassian_url,
+			headers: { Authorization: "${ATLASSIAN_AUTHORIZATION}" }
+		}
+	} end)
+	# Each tool call runs a circleci CLI command, which reads CIRCLE_TOKEN from the environment.
+	+ (if $circleci == "" then {} else {
+		circleci: {
+			type: "stdio",
+			command: "circleci",
+			args: ["mcp", "start"],
+			env: { CIRCLE_TOKEN: "${CIRCLE_TOKEN}" }
+		}
+	} end)
+	# SonarSource hosts this MCP server. Each optional header replaces part of the server default, so an unset option
+	# sends no header at all.
+	+ (if $sonarqube == "" then {} else {
+		sonarqube: {
+			type: "http",
+			url: $sonarqube_url,
+			headers: (
+				{ Authorization: "Bearer ${SONARQUBE_TOKEN}" }
+				+ (if $sonarqube_org == "" then {} else { SONARQUBE_ORG: $sonarqube_org } end)
+				+ (if $sonarqube_read_only == "" then {} else { SONARQUBE_READ_ONLY: "true" } end)
+				+ (if $sonarqube_toolsets == "" then {} else { SONARQUBE_TOOLSETS: $sonarqube_toolsets } end)
+			)
+		}
+	} end)
+	# New Relic hosts this MCP server. A User API key in the header avoids the OAuth browser flow.
+	+ (if $newrelic == "" then {} else {
+		newrelic: {
+			type: "http",
+			url: $newrelic_url,
+			headers: (
+				{ "api-key": "${NEW_RELIC_API_KEY}" }
+				+ (if $newrelic_tags == "" then {} else { "include-tags": $newrelic_tags } end)
 			)
 		}
 	} end)

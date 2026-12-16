@@ -7,6 +7,7 @@
   bashInteractive,
   bubblewrap,
   cacert,
+  circleci-cli,
   coreutils,
   curl,
   diffutils,
@@ -38,6 +39,20 @@
   # The AWS MCP server, through mcp-proxy-for-aws running outside the sandbox with the host's AWS credentials.
   #   profiles, endpoint, region (null for the default), readOnly; package: mcp-proxy-for-aws.
   aws ? { },
+  # The hosted Atlassian (Rovo) MCP server. Needs an atlassian-token file when enabled.
+  #   email: null sends the token as a service account API key (Bearer); otherwise the token is a personal API token
+  #   for this email (Basic). endpoint: the MCP URL.
+  atlassian ? { },
+  # The CircleCI CLI and its built-in MCP server (`circleci mcp start`). Needs a circleci-token file when enabled.
+  #   host: CIRCLE_HOST (null uses the CLI's default); package: the CircleCI CLI.
+  circleci ? { },
+  # The hosted SonarQube Cloud MCP server. Needs a sonarqube-token file when enabled.
+  #   endpoint: the MCP URL; organization: SONARQUBE_ORG (null sends no header); readOnly; toolsets: SONARQUBE_TOOLSETS
+  #   (null sends no header).
+  sonarqube ? { },
+  # The hosted New Relic MCP server. Needs a newrelic-token file (a User API key) when enabled.
+  #   endpoint: the MCP URL; includeTags: include-tags (null sends no header).
+  newrelic ? { },
   # Extra tools made available inside the sandbox.
   extraPackages ? [ ],
 }:
@@ -63,6 +78,32 @@ let
     package = null;
   }
   // aws;
+  atlassianCfg = {
+    enable = false;
+    email = null;
+    endpoint = "https://mcp.atlassian.com/v2/mcp";
+  }
+  // atlassian;
+  circleciCfg = {
+    enable = false;
+    host = null;
+    package = circleci-cli;
+  }
+  // circleci;
+  sonarqubeCfg = {
+    enable = false;
+    endpoint = "https://api.sonarcloud.io/mcp";
+    organization = null;
+    readOnly = false;
+    toolsets = null;
+  }
+  // sonarqube;
+  newrelicCfg = {
+    enable = false;
+    endpoint = "https://mcp.newrelic.com/mcp/";
+    includeTags = null;
+  }
+  // newrelic;
 
   # Always available inside the sandbox, in addition to whatever the devshell provides.
   baseline = [
@@ -88,6 +129,7 @@ let
   ]
   # Only the client end of the AWS socket; the proxy itself stays outside the sandbox.
   ++ lib.optional awsCfg.enable socat
+  ++ lib.optional circleciCfg.enable circleciCfg.package
   ++ extraPackages;
 
   # user.signingKey is set at runtime by the wrapper because it depends on $HOME.
@@ -180,12 +222,37 @@ writeShellApplication {
     MCP_GITHUB=${flag githubCfg.enable}
     MCP_GITLAB=${flag gitlabCfg.enable}
     MCP_AWS=${flag awsCfg.enable}
+    MCP_ATLASSIAN=${flag atlassianCfg.enable}
+    MCP_CIRCLECI=${flag circleciCfg.enable}
+    MCP_SONARQUBE=${flag sonarqubeCfg.enable}
+    MCP_NEWRELIC=${flag newrelicCfg.enable}
     GITLAB_HOST=${lib.escapeShellArg gitlabCfg.host}
     GITLAB_API_URL=${lib.escapeShellArg "https://${gitlabCfg.host}"}
     GITLAB_PROFILE=${lib.escapeShellArg (if gitlabCfg.profile == null then "" else gitlabCfg.profile)}
     GITHUB_TOOLSETS=${
       lib.escapeShellArg (
         if githubCfg.toolsets == null then "" else lib.concatStringsSep "," githubCfg.toolsets
+      )
+    }
+    ATLASSIAN_EMAIL=${
+      lib.escapeShellArg (if atlassianCfg.email == null then "" else atlassianCfg.email)
+    }
+    ATLASSIAN_MCP_URL=${lib.escapeShellArg atlassianCfg.endpoint}
+    CIRCLECI_HOST=${lib.escapeShellArg (if circleciCfg.host == null then "" else circleciCfg.host)}
+    SONARQUBE_MCP_URL=${lib.escapeShellArg sonarqubeCfg.endpoint}
+    SONARQUBE_ORG=${
+      lib.escapeShellArg (if sonarqubeCfg.organization == null then "" else sonarqubeCfg.organization)
+    }
+    SONARQUBE_READ_ONLY=${flag sonarqubeCfg.readOnly}
+    SONARQUBE_TOOLSETS=${
+      lib.escapeShellArg (
+        if sonarqubeCfg.toolsets == null then "" else lib.concatStringsSep "," sonarqubeCfg.toolsets
+      )
+    }
+    NEWRELIC_MCP_URL=${lib.escapeShellArg newrelicCfg.endpoint}
+    NEWRELIC_INCLUDE_TAGS=${
+      lib.escapeShellArg (
+        if newrelicCfg.includeTags == null then "" else lib.concatStringsSep "," newrelicCfg.includeTags
       )
     }
     AWS_MCP_LAUNCHER=${if awsCfg.enable then awsLauncher else "''"}
