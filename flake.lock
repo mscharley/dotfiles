@@ -82,11 +82,11 @@
         "rust-overlay": "rust-overlay"
       },
       "locked": {
-        "lastModified": 1797491980,
-        "narHash": "sha256-HZIJpf9Gk1sVloipvouqZmNm5YcGCoFiWxD9Qt0mKvk=",
+        "lastModified": 1797493845,
+        "narHash": "sha256-/wzIePt2k08aD13AS97dWpo4htDnOeENgTlBUt7zPUo=",
         "owner": "zantarix",
         "repo": "nixhutch",
-        "rev": "4cdf7184ef89c8eb3b6dfb9c66faa9f0514307f5",
+        "rev": "6995c154898535f36be65b1899ae2ebb3440fdb3",
         "type": "gitlab"
       },
       "original": {
