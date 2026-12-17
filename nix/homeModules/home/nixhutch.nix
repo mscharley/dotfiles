@@ -7,4 +7,5 @@
 }:
 {
   programs.nixhutch.enable = lib.mkDefault pkgs.stdenv.hostPlatform.isLinux;
+  programs.nixhutch.claude.docs.enable = true;
 }
