@@ -15,8 +15,8 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    claude-rc = {
-      url = "gitlab:zantarix/claude-rc";
+    nixhutch = {
+      url = "gitlab:zantarix/nixhutch";
       inputs.nixpkgs.follows = "nixpkgs";
       inputs.flake-parts.follows = "flake-parts";
     };
@@ -27,16 +27,16 @@
     inputs.flake-parts.lib.mkFlake { inherit inputs; } (
       { ... }:
       let
-        # The claude-rc overlay adds the MCP server packages that the users install on the host.
+        # The nixhutch overlay adds the MCP server packages that the users install on the host.
         overlay = inputs.nixpkgs.lib.composeManyExtensions [
-          inputs.claude-rc.overlays.default
+          inputs.nixhutch.overlays.default
           (import ./nix/overlays/default.nix inputs)
         ];
-        # The claude-rc flake owns `programs.claude-rc`. ./nix/homeModules/home only sets its defaults.
+        # The nixhutch flake owns `programs.nixhutch`. ./nix/homeModules/home only sets its defaults.
         homeModule = {
           imports = [
             ./nix/homeModules/home
-            inputs.claude-rc.homeManagerModules.default
+            inputs.nixhutch.homeManagerModules.default
           ];
         };
       in

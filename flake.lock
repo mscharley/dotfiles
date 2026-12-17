@@ -1,29 +1,5 @@
 {
   "nodes": {
-    "claude-rc": {
-      "inputs": {
-        "flake-parts": [
-          "flake-parts"
-        ],
-        "nixpkgs": [
-          "nixpkgs"
-        ],
-        "rust-overlay": "rust-overlay"
-      },
-      "locked": {
-        "lastModified": 1797422227,
-        "narHash": "sha256-MEbYu65Qgm50jwDH4mBrgjLV+k6CVkAbDiexm1phyfQ=",
-        "owner": "zantarix",
-        "repo": "claude-rc",
-        "rev": "d0ec8177f25c475d1ca2002deda7907aa64a08a8",
-        "type": "gitlab"
-      },
-      "original": {
-        "owner": "zantarix",
-        "repo": "claude-rc",
-        "type": "gitlab"
-      }
-    },
     "flake-compat": {
       "flake": false,
       "locked": {
@@ -95,6 +71,30 @@
         "type": "github"
       }
     },
+    "nixhutch": {
+      "inputs": {
+        "flake-parts": [
+          "flake-parts"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "rust-overlay": "rust-overlay"
+      },
+      "locked": {
+        "lastModified": 1797491980,
+        "narHash": "sha256-HZIJpf9Gk1sVloipvouqZmNm5YcGCoFiWxD9Qt0mKvk=",
+        "owner": "zantarix",
+        "repo": "nixhutch",
+        "rev": "4cdf7184ef89c8eb3b6dfb9c66faa9f0514307f5",
+        "type": "gitlab"
+      },
+      "original": {
+        "owner": "zantarix",
+        "repo": "nixhutch",
+        "type": "gitlab"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1796840808,
@@ -151,9 +151,9 @@
     },
     "root": {
       "inputs": {
-        "claude-rc": "claude-rc",
         "flake-parts": "flake-parts",
         "home-manager": "home-manager",
+        "nixhutch": "nixhutch",
         "nixpkgs": "nixpkgs",
         "nvf": "nvf"
       }
@@ -161,7 +161,7 @@
     "rust-overlay": {
       "inputs": {
         "nixpkgs": [
-          "claude-rc",
+          "nixhutch",
           "nixpkgs"
         ]
       },
